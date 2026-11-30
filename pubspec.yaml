@@ -1,0 +1,46 @@
+name: nabd
+description: "نبض – تطبيق لمتابعة الحمل ودعم النساء الحوامل في غزة"
+publish_to: "none"
+version: 0.14.0+14
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  google_fonts: ^6.2.1
+  shared_preferences: ^2.3.2
+  webview_flutter: ^4.10.0
+  url_launcher: ^6.3.1
+  speech_to_text: ^7.0.0
+  flutter_tts: ^4.2.0
+  flutter_local_notifications: ^17.2.4
+  timezone: ^0.9.4
+  sensors_plus: ^6.1.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+  flutter_launcher_icons: ^0.14.1
+
+# أيقونة التطبيق (لوجو نبض). بعد أي تغيير شغّلي: dart run flutter_launcher_icons
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/icon/icon.png"
+  remove_alpha_ios: true
+  min_sdk_android: 21
+  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_foreground: "assets/icon/icon_foreground.png"
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/images/
+    - assets/rafq/
+    - assets/exercises/
+    - assets/google_fonts/
