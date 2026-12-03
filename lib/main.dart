@@ -13,9 +13,11 @@ import 'features/events/events_screen.dart';
 import 'features/rafq/rafq_screen.dart';
 import 'features/tools/exercises_screen.dart';
 import 'features/notifications/notifications_screen.dart';
+import 'package:firebase_core/firebase_core.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp(); // الاتصال بمشروع Firebase تبع نبض
   await ProfileStore.instance.load(); // ملف الحمل المحفوظ على الجوال
   await AuthService.instance.load(); // الجلسة ومعلومات الحساب
   await EventsService.instance.load(); // الفعاليات اللي سجّلت فيها

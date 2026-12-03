@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "697664903798",
+    "project_id": "nabd-9b766",
+    "storage_bucket": "nabd-9b766.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:697664903798:android:90e95c6f8ecee6d3a99d57",
+        "android_client_info": {
+          "package_name": "ps.nabd.nabd"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD-ys3GeNUO3H-mtsKA8V2dAqIxwWQtXWA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
