@@ -300,8 +300,16 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
   static const _red = Color(0xFFD64545);
 
   Future<void> _delete() async {
-    setState(() => _busy = true);
-    await AuthService.instance.deleteAccount();
+        setState(() => _busy = true);
+    try {
+      await AuthService.instance.deleteAccount();
+    } on AuthError catch (e) {
+      // مثلاً ما في نت، أو لازم تدخل من جديد قبل الحذف
+      if (!mounted) return;
+      setState(() => _busy = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+      return;
+    }
     // محادثات رفق محفوظة جوا صفحة رفق (localStorage)، فبنمسحها كمان
     try {
       await WebViewController().clearLocalStorage();

@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../core/routes.dart';
 import '../../core/services/auth_service.dart';
 import '../../core/utils/validators.dart';
 import '../../core/widgets/app_text_field.dart';
@@ -19,13 +18,26 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   final _email = TextEditingController();
   bool _loading = false;
 
-  Future<void> _submit() async {
+    Future<void> _submit() async {
     if (!_form.currentState!.validate()) return;
     setState(() => _loading = true);
-    await AuthService.instance.sendResetCode(_email.text.trim());
+    try {
+      await AuthService.instance.sendResetCode(_email.text.trim());
+    } on AuthError catch (e) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+      return;
+    }
     if (!mounted) return;
     setState(() => _loading = false);
-    Navigator.of(context).pushNamed(Routes.otp, arguments: _email.text.trim());
+    // Firebase بيبعت رابط مش رمز، فبنرجّعها لصفحة الدخول
+    // TODO(ملك): شاشة «افحصي إيميلك» بدل شاشة الرمز
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('بعتنالك رابط على إيميلك. افتحيه وغيّري كلمة المرور، وبعدين ادخلي من جديد'),
+      duration: Duration(seconds: 6),
+    ));
+    Navigator.of(context).pop();
   }
 
   @override

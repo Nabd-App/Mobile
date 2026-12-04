@@ -22,10 +22,18 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _remember = false;
   bool _loading = false;
 
-  Future<void> _submit() async {
+   Future<void> _submit() async {
     if (!_form.currentState!.validate()) return;
     setState(() => _loading = true);
-    await AuthService.instance.signIn(email: _email.text.trim(), password: _password.text);
+    try {
+      await AuthService.instance.signIn(email: _email.text.trim(), password: _password.text);
+    } on AuthError catch (e) {
+      // كلمة مرور غلط أو ما في نت: نوقف التحميل ونعرض الرسالة
+      if (!mounted) return;
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+      return;
+    }
     if (!mounted) return;
     setState(() => _loading = false);
     Navigator.of(context).pushNamedAndRemoveUntil(Routes.afterAuth, (_) => false);

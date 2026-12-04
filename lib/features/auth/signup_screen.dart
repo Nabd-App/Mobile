@@ -34,12 +34,20 @@ class _SignUpScreenState extends State<SignUpScreen> {
     setState(() => _showAgreeError = !_agree);
     if (!valid || !_agree) return;
     setState(() => _loading = true);
-    await AuthService.instance.signUp(
-      name: _name.text,
-      phone: _phone.text,
-      email: _email.text.trim(),
-      password: _password.text,
-    );
+        try {
+      await AuthService.instance.signUp(
+        name: _name.text,
+        phone: _phone.text,
+        email: _email.text.trim(),
+        password: _password.text,
+      );
+    } on AuthError catch (e) {
+      // إيميل مستخدم، كلمة مرور ضعيفة، أو ما في نت
+      if (!mounted) return;
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+      return;
+    }
     await ProfileStore.instance.setArea(
       governorateId: _area!.governorateId,
       locality: _area!.locality,
