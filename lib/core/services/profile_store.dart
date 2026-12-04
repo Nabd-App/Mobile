@@ -1,3 +1,7 @@
+import 'dart:async';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -125,6 +129,52 @@ class ProfileStore extends ChangeNotifier {
     await p.setString(_kGov, governorateId);
     locality == null ? await p.remove(_kLoc) : await p.setString(_kLoc, locality);
     displaced == null ? await p.remove(_kDisplaced) : await p.setBool(_kDisplaced, displaced);
+    await _syncStats(p);
     notifyListeners();
+  }
+
+  
+  static const _kStatsGov = 'nabd_stats_gov';
+  static const _kStatsDisp = 'nabd_stats_displaced';
+
+  /// أرقام المؤسسات: بنزيد عدّاد المحافظة 1، من غير أي اسم.
+  /// إذا غيّرت منطقتها، بننقص من القديمة ونزيد عالجديدة.
+  Future<void> _syncStats(SharedPreferences p) async {
+    if (FirebaseAuth.instance.currentUser == null) return;
+    final oldGov = p.getString(_kStatsGov);
+    final oldDisp = p.getBool(_kStatsDisp) ?? false;
+    final newGov = governorateId;
+    final newDisp = displaced ?? false;
+    if (oldGov == newGov && oldDisp == newDisp) return;
+    final db = FirebaseFirestore.instance;
+    final batch = db.batch();
+    if (oldGov != null) {
+      batch.set(db.collection('stats').doc(oldGov), {
+        'pregnant': FieldValue.increment(-1),
+        'displaced': FieldValue.increment(oldDisp ? -1 : 0),
+      }, SetOptions(merge: true));
+    }
+    if (newGov != null) {
+      batch.set(db.collection('stats').doc(newGov), {
+        'pregnant': FieldValue.increment(1),
+        'displaced': FieldValue.increment(newDisp ? 1 : 0),
+      }, SetOptions(merge: true));
+    }
+    // بيتبعت لحاله لما يكون في نت
+    unawaited(batch.commit());
+    newGov == null ? await p.remove(_kStatsGov) : await p.setString(_kStatsGov, newGov);
+    await p.setBool(_kStatsDisp, newDisp);
+  }
+
+  /// عند حذف الحساب: بنشيلها من الأرقام
+  Future<void> removeFromStats() async {
+    final p = await SharedPreferences.getInstance();
+    final oldGov = p.getString(_kStatsGov);
+    if (oldGov == null || FirebaseAuth.instance.currentUser == null) return;
+    final oldDisp = p.getBool(_kStatsDisp) ?? false;
+    await FirebaseFirestore.instance.collection('stats').doc(oldGov).set({
+      'pregnant': FieldValue.increment(-1),
+      'displaced': FieldValue.increment(oldDisp ? -1 : 0),
+    }, SetOptions(merge: true));
   }
 }

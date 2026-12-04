@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'profile_store.dart';
 
 /// خطأ بالحساب، برسالة عربية جاهزة تنعرض للأم.
 class AuthError implements Exception {
@@ -154,6 +155,7 @@ class AuthService extends ChangeNotifier {
     final user = _auth.currentUser;
     if (user != null) {
       try {
+        await ProfileStore.instance.removeFromStats();
         await _userDoc(user.uid).delete();
         await user.delete();
       } on FirebaseAuthException catch (e) {
