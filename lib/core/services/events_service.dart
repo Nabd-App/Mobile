@@ -1,6 +1,10 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'dart:math';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 /// الندوات والفعاليات اللي بتعملها العيادات والمؤسسات للحوامل.
 /// العيادة أو المؤسسة بتضيف الفعالية من لوحتها، وبتوصل للأمهات بالتطبيق.
 
@@ -70,7 +74,7 @@ class NabdEvent {
 /// واجهة الفعاليات. نفس فكرة BookingService:
 /// دانا بتعمل ApiEventsService بنفس الدوال، وبنغيّر سطر واحد.
 abstract class EventsService extends ChangeNotifier {
-  static EventsService instance = LocalEventsService();
+    static EventsService instance = FirestoreEventsService();
 
   bool get isSample;
 
@@ -262,4 +266,159 @@ class LocalEventsService extends EventsService {
 
   @override
   List<NabdEvent> registeredCached() => [for (final e in _events) if (_regs.containsKey(e.id)) e];
+}
+
+
+/// النسخة الحقيقية: الفعاليات من درج events بـ Firestore،
+/// والتسجيل بورقة events/{id}/registrations/{رقم الأم}.
+class FirestoreEventsService extends EventsService {
+  static const _kRegs = 'nabd_event_regs_v1';
+  final _db = FirebaseFirestore.instance;
+  final Map<String, String> _regs = {};
+  final Map<String, NabdEvent> _cache = {};
+  bool _loaded = false;
+  bool _sample = true;
+
+  /// نسخة تجريبية إذا ولا فعالية موثّقة لسا
+  @override
+  bool get isSample => _sample;
+
+  @override
+  Map<String, String> get myRegistrations => Map.unmodifiable(_regs);
+
+  @override
+  Future<void> load() async {
+    if (_loaded) return;
+    final p = await SharedPreferences.getInstance();
+    for (final s in p.getStringList(_kRegs) ?? const <String>[]) {
+      final i = s.indexOf('|');
+      if (i > 0) _regs[s.substring(0, i)] = s.substring(i + 1);
+    }
+    // تفاصيل الفعاليات اللي سجّلت فيها من ذاكرة الجوال (بدون نت)، عشان التذكيرات
+    for (final id in _regs.keys) {
+      try {
+        final d = await _db.collection('events').doc(id).get(const GetOptions(source: Source.cache));
+        final m = d.data();
+        if (m != null) _cache[id] = _fromDoc(id, m);
+      } catch (_) {}
+    }
+    _loaded = true;
+  }
+
+  Future<void> _save() async {
+    final p = await SharedPreferences.getInstance();
+    await p.setStringList(_kRegs, [for (final e in _regs.entries) '${e.key}|${e.value}']);
+    notifyListeners();
+  }
+
+  @override
+  Future<List<NabdEvent>> upcoming({String? governorateId}) async {
+    await load();
+    final now = DateTime.now();
+    // الفعاليات من مبارح وطالع (بدون نت بيرجّع آخر نسخة محفوظة)
+    final snap = await _db
+        .collection('events')
+        .where('start', isGreaterThan: Timestamp.fromDate(now.subtract(const Duration(days: 1))))
+        .orderBy('start')
+        .get();
+    final list = [for (final d in snap.docs) _fromDoc(d.id, d.data())]
+        .where((e) => e.end.isAfter(now))
+        .toList();
+    for (final e in list) {
+      _cache[e.id] = e;
+    }
+    _sample = list.every((e) => !e.verified);
+    // فعاليات منطقتها أول
+    if (governorateId != null) {
+      list.sort((a, b) {
+        final am = a.governorateId == governorateId, bm = b.governorateId == governorateId;
+        if (am != bm) return am ? -1 : 1;
+        return a.start.compareTo(b.start);
+      });
+    }
+    return list;
+  }
+
+  @override
+  Future<NabdEvent?> byId(String id) async {
+    if (_cache.containsKey(id)) return _cache[id];
+    final d = await _db.collection('events').doc(id).get();
+    final m = d.data();
+    return m == null ? null : _fromDoc(id, m);
+  }
+
+  @override
+  Future<String> register(String eventId) async {
+    await load();
+    if (_regs.containsKey(eventId)) return _regs[eventId]!;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) throw StateError('لازم تسجّلي دخول أول');
+    final ev = _db.collection('events').doc(eventId);
+    final reg = ev.collection('registrations').doc(uid);
+    final code = 'EV-${Random().nextInt(9000) + 1000}';
+    // Transaction: بنتأكد من المقاعد ونحجز بخطوة وحدة، عشان ما تنحجز نفس المقعد مرتين
+    await _db.runTransaction((tx) async {
+      final data = (await tx.get(ev)).data();
+      if (data == null) throw StateError('الفعالية مش موجودة');
+      final seats = (data['seats'] as num?)?.toInt();
+      final taken = (data['taken'] as num?)?.toInt() ?? 0;
+      if (seats != null && taken >= seats) throw StateError('اكتمل العدد');
+      tx.update(ev, {'taken': taken + 1});
+      tx.set(reg, {'code': code, 'createdAt': FieldValue.serverTimestamp()});
+    });
+    _regs[eventId] = code;
+    await _save();
+    return code;
+  }
+
+  @override
+  Future<void> unregister(String eventId) async {
+    await load();
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) {
+      final ev = _db.collection('events').doc(eventId);
+      final reg = ev.collection('registrations').doc(uid);
+      // نرجّع المقعد ونمسح التسجيل بخطوة وحدة
+      await _db.runTransaction((tx) async {
+        final evData = (await tx.get(ev)).data();
+        final regSnap = await tx.get(reg);
+        if (!regSnap.exists) return;
+        final taken = (evData?['taken'] as num?)?.toInt() ?? 0;
+        tx.update(ev, {'taken': taken > 0 ? taken - 1 : 0});
+        tx.delete(reg);
+      });
+    }
+    _regs.remove(eventId);
+    await _save();
+  }
+
+  @override
+  List<NabdEvent> registeredCached() =>
+      [for (final id in _regs.keys) if (_cache.containsKey(id)) _cache[id]!];
+
+  /// بنحوّل ورقة Firestore لـ NabdEvent اللي بتفهمه شاشات ملك
+  NabdEvent _fromDoc(String id, Map<String, dynamic> m) {
+    final from = (m['forWeeksFrom'] as num?)?.toInt();
+    final to = (m['forWeeksTo'] as num?)?.toInt();
+    return NabdEvent(
+      id: id,
+      title: m['title'] as String? ?? '',
+      kind: EventKind.values.firstWhere((k) => k.name == m['kind'], orElse: () => EventKind.talk),
+      organizer: m['organizer'] as String? ?? '',
+      organizerType: OrganizerType.values
+          .firstWhere((t) => t.name == m['organizerType'], orElse: () => OrganizerType.institution),
+      governorateId: m['governorateId'] as String? ?? '',
+      locality: m['locality'] as String? ?? '',
+      place: m['place'] as String? ?? '',
+      start: (m['start'] as Timestamp?)?.toDate() ?? DateTime.now(),
+      durationMin: (m['durationMin'] as num?)?.toInt() ?? 60,
+      about: m['about'] as String? ?? '',
+      online: m['online'] as bool? ?? false,
+      seats: (m['seats'] as num?)?.toInt(),
+      taken: (m['taken'] as num?)?.toInt() ?? 0,
+      forWeeks: from != null && to != null ? (from, to) : null,
+      bring: List<String>.from(m['bring'] as List? ?? const []),
+      verified: m['verified'] as bool? ?? false,
+    );
+  }
 }

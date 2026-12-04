@@ -246,8 +246,15 @@ class _EventDetailsScreenState extends State<EventDetailsScreen> {
       ),
     );
     if (ok != true) return;
-    await EventsService.instance.unregister(widget.e.id);
-    await NotificationService.instance.reschedule();
+        try {
+      await EventsService.instance.unregister(widget.e.id);
+      await NotificationService.instance.reschedule();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('ما زبط الإلغاء، تأكدي من النت وجربي كمان مرة')));
+      }
+    }
   }
 
   Widget _row(IconData i, String label, String value) => Padding(
