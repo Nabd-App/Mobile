@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -11,7 +14,7 @@ import 'profile_store.dart';
 /// دانا أبو العيش بتعمل نسخة حقيقية بنفس الدوال (مثلاً ApiBookingService)
 /// وبنغيّر سطر واحد: `BookingService.instance = ApiBookingService();`
 abstract class BookingService extends ChangeNotifier {
-  static BookingService instance = LocalBookingService();
+    static BookingService instance = FirestoreBookingService();
 
   /// true طول ما البيانات تجريبية (بنبيّن "نموذج" بالواجهات)
   bool get isSample;
@@ -277,6 +280,233 @@ class LocalBookingService extends BookingService {
     await _save();
     _simulateConfirm(b);
     return b;
+  }
+
+  @override
+  Future<String?> savedPhone() async => (await SharedPreferences.getInstance()).getString(_kPhone);
+}
+
+
+/// النسخة الحقيقية: المختصات من درج doctors، والحجوزات بدرج bookings.
+/// منع الحجز المكرر: لكل موعد محجوز ورقة بدرج slot_locks اسمها (المختصة_الوقت).
+class FirestoreBookingService extends BookingService {
+  static const _kPhone = 'nabd_contact_phone';
+  final _db = FirebaseFirestore.instance;
+  final Map<String, Map<String, dynamic>> _doctorData = {};
+  bool _sample = true;
+
+  /// نسخة تجريبية إذا كل المختصات نموذج
+  @override
+  bool get isSample => _sample;
+
+  String? get _uid => FirebaseAuth.instance.currentUser?.uid;
+
+  /// مفتاح اليوم للمختصة، مثلاً obgyn1_2026-12-17
+  static String _dayKey(String doctorId, DateTime d) =>
+      '${doctorId}_${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  /// اسم ورقة القفل لموعد معيّن
+  static String _lockId(String doctorId, DateTime at) => '${doctorId}_${at.millisecondsSinceEpoch}';
+
+  Doctor _doctorFrom(String id, Map<String, dynamic> m) => Doctor(
+        id: id,
+        name: m['name'] as String? ?? '',
+        specialty: m['specialty'] as String? ?? '',
+        area: m['area'] as String? ?? '',
+        clinic: m['clinic'] as String? ?? '',
+        about: m['about'] as String? ?? '',
+        types: {for (final t in (m['types'] as List? ?? const [])) SessionTypeX.parse(t as String?)},
+        verified: m['verified'] as bool? ?? false,
+        sample: m['sample'] as bool? ?? false,
+        phone: m['phone'] as String?,
+        hours: m['hours'] as String?,
+        lat: (m['lat'] as num?)?.toDouble(),
+        lng: (m['lng'] as num?)?.toDouble(),
+      );
+
+  Booking _bookingFrom(String id, Map<String, dynamic> m) => Booking(
+        id: id,
+        specialty: m['specialty'] as String? ?? '',
+        type: SessionTypeX.parse(m['type'] as String?),
+        phone: m['phone'] as String? ?? '',
+        createdAt: (m['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
+        doctorId: m['doctorId'] as String?,
+        doctorName: m['doctorName'] as String?,
+        clinic: m['clinic'] as String?,
+        at: (m['at'] as Timestamp?)?.toDate(),
+        preferredDay: (m['preferredDay'] as Timestamp?)?.toDate(),
+        preferredPart: m['preferredPart'] == null ? null : DayPartX.parse(m['preferredPart'] as String?),
+        note: m['note'] as String? ?? '',
+        status: BookingStatusX.parse(m['status'] as String?),
+        cancelReason: m['cancelReason'] as String?,
+      );
+
+  Future<Map<String, dynamic>?> _doctorMap(String id) async {
+    if (_doctorData.containsKey(id)) return _doctorData[id];
+    final m = (await _db.collection('doctors').doc(id).get()).data();
+    if (m != null) _doctorData[id] = m;
+    return m;
+  }
+
+  @override
+  Future<List<Doctor>> doctors({required String specialty, String? area, SessionType? type, String query = ''}) async {
+    final snap = await _db.collection('doctors').where('specialty', isEqualTo: specialty).get();
+    final list = <Doctor>[];
+    for (final d in snap.docs) {
+      _doctorData[d.id] = d.data();
+      list.add(_doctorFrom(d.id, d.data()));
+    }
+    _sample = list.every((d) => d.sample || !d.verified);
+    return list
+        .where((d) => area == null || area == areas.first || d.area == area)
+        .where((d) => type == null || d.types.contains(type))
+        .where((d) => query.isEmpty || d.name.contains(query) || d.clinic.contains(query))
+        .toList();
+  }
+
+  @override
+  Future<Doctor?> doctor(String id) async {
+    final m = await _doctorMap(id);
+    return m == null ? null : _doctorFrom(id, m);
+  }
+
+  /// المواعيد الفاضية = ساعات الدوام ناقص المواعيد المقفولة
+  @override
+  Future<List<DateTime>> freeSlots(String doctorId, DateTime day) async {
+    final m = await _doctorMap(doctorId);
+    if (m == null) return [];
+    final workDays = [for (final w in (m['workDays'] as List? ?? const [6, 7, 1, 2, 3, 4])) (w as num).toInt()];
+    if (!workDays.contains(day.weekday)) return [];
+    final start = (m['startHour'] as num?)?.toInt() ?? 9;
+    final end = (m['endHour'] as num?)?.toInt() ?? 14;
+    var step = (m['slotMinutes'] as num?)?.toInt() ?? 30;
+    if (step <= 0) step = 30;
+    final locks = await _db.collection('slot_locks').where('dayKey', isEqualTo: _dayKey(doctorId, day)).get();
+    final taken = {for (final l in locks.docs) (l.data()['at'] as Timestamp).toDate()};
+    final now = DateTime.now();
+    final last = DateTime(day.year, day.month, day.day, end);
+    return [
+      for (var t = DateTime(day.year, day.month, day.day, start); t.isBefore(last); t = t.add(Duration(minutes: step)))
+        if (t.isAfter(now) && !taken.contains(t)) t,
+    ];
+  }
+
+  @override
+  Future<Booking> create({
+    required String specialty,
+    required SessionType type,
+    required String phone,
+    Doctor? doctor,
+    DateTime? at,
+    DateTime? preferredDay,
+    DayPart? preferredPart,
+    String note = '',
+  }) async {
+    final uid = _uid;
+    if (uid == null) throw StateError('لازم تسجّلي دخول أول');
+    final ref = _db.collection('bookings').doc();
+    final clinicId = doctor == null ? null : (await _doctorMap(doctor.id))?['clinicId'] as String?;
+    final lockId = doctor != null && at != null ? _lockId(doctor.id, at) : null;
+    final data = <String, dynamic>{
+      'userId': uid,
+      'specialty': specialty,
+      'type': type.id,
+      'phone': phone,
+      'createdAt': Timestamp.fromDate(DateTime.now()),
+      'doctorId': doctor?.id,
+      'doctorName': doctor?.name,
+      'clinic': doctor?.clinic,
+      'clinicId': clinicId,
+      'at': at == null ? null : Timestamp.fromDate(at),
+      'preferredDay': preferredDay == null ? null : Timestamp.fromDate(preferredDay),
+      'preferredPart': preferredPart?.name,
+      'note': note,
+      'status': 'pending',
+      'lockId': lockId,
+    };
+    if (lockId != null) {
+      // موعد محدد: بنقفله ونحجز بخطوة وحدة، وإذا مقفول بنرفض
+      final lock = _db.collection('slot_locks').doc(lockId);
+      await _db.runTransaction((tx) async {
+        if ((await tx.get(lock)).exists) throw StateError('هالموعد انحجز، اختاري وقت تاني');
+        tx.set(lock, {'doctorId': doctor!.id, 'at': Timestamp.fromDate(at!), 'dayKey': _dayKey(doctor.id, at), 'userId': uid});
+        tx.set(ref, data);
+      });
+    } else {
+      // «أول متاحة»: ما في موعد نقفله، فبيتسجّل حتى بدون نت وبيوصل لما يرجع
+      unawaited(ref.set(data));
+    }
+    final p = await SharedPreferences.getInstance();
+    await p.setString(_kPhone, phone);
+    notifyListeners();
+    return _bookingFrom(ref.id, data);
+  }
+
+  @override
+  Future<List<Booking>> myBookings() async {
+    final uid = _uid;
+    if (uid == null) return [];
+    final snap = await _db.collection('bookings').where('userId', isEqualTo: uid).get();
+    final list = [for (final d in snap.docs) _bookingFrom(d.id, d.data())]..sort((a, b) => a.when.compareTo(b.when));
+    // أقرب موعد مؤكد بيظهر بالرئيسية
+    final now = DateTime.now();
+    DateTime? next;
+    for (final b in list) {
+      if (b.status == BookingStatus.confirmed && b.at != null && b.at!.isAfter(now)) {
+        if (next == null || b.at!.isBefore(next)) next = b.at;
+      }
+    }
+    if (next != null) {
+      final cur = ProfileStore.instance.nextAppointment;
+      if (cur == null || cur.isBefore(now) || next.isBefore(cur)) {
+        await ProfileStore.instance.setNextAppointment(next);
+      }
+    }
+    return list;
+  }
+
+  @override
+  Future<void> cancel(String bookingId, String reason) async {
+    final ref = _db.collection('bookings').doc(bookingId);
+    final m = (await ref.get()).data();
+    final batch = _db.batch();
+    batch.update(ref, {'status': 'cancelled', 'cancelReason': reason});
+    final lockId = m?['lockId'] as String?;
+    if (lockId != null) batch.delete(_db.collection('slot_locks').doc(lockId));
+    // بدون نت: الإلغاء بينحفظ على الجوال وبيوصل لحاله لما يرجع النت
+    unawaited(batch.commit());
+    notifyListeners();
+  }
+
+  @override
+  Future<Booking> reschedule(String bookingId, {DateTime? at, DateTime? preferredDay, DayPart? preferredPart}) async {
+    final uid = _uid;
+    if (uid == null) throw StateError('لازم تسجّلي دخول أول');
+    final ref = _db.collection('bookings').doc(bookingId);
+    final old = (await ref.get()).data();
+    if (old == null) throw StateError('الحجز مش موجود');
+    final doctorId = old['doctorId'] as String?;
+    final oldLock = old['lockId'] as String?;
+    final newLock = doctorId != null && at != null ? _lockId(doctorId, at) : null;
+    // تغيير الموعد بيرجّع الحجز «بانتظار التأكيد»
+    final changes = <String, dynamic>{
+      'status': 'pending',
+      'at': at == null ? old['at'] : Timestamp.fromDate(at),
+      'preferredDay': preferredDay == null ? old['preferredDay'] : Timestamp.fromDate(preferredDay),
+      'preferredPart': preferredPart?.name ?? old['preferredPart'],
+      'lockId': newLock ?? oldLock,
+    };
+    await _db.runTransaction((tx) async {
+      if (newLock != null && newLock != oldLock) {
+        final lock = _db.collection('slot_locks').doc(newLock);
+        if ((await tx.get(lock)).exists) throw StateError('هالموعد انحجز، اختاري وقت تاني');
+        tx.set(lock, {'doctorId': doctorId, 'at': Timestamp.fromDate(at!), 'dayKey': _dayKey(doctorId!, at), 'userId': uid});
+        if (oldLock != null) tx.delete(_db.collection('slot_locks').doc(oldLock));
+      }
+      tx.update(ref, changes);
+    });
+    notifyListeners();
+    return _bookingFrom(bookingId, {...old, ...changes});
   }
 
   @override
